@@ -1,0 +1,120 @@
+name: build
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-jetbrains-mono librsvg2-bin icoutils
+          cd assets
+          cp "$(find /usr/share/fonts -name 'JetBrainsMono-Bold.ttf' | head -1)" font.ttf
+          cp /usr/share/doc/fonts-jetbrains-mono/copyright OFL.txt
+          for s in 16 24 32 48 256; do rsvg-convert -w $s -h $s pulsebar.svg -o /tmp/$s.png; done
+          cp /tmp/256.png pulsebar.png
+          icotool -c -o pulsebar.ico /tmp/16.png /tmp/24.png /tmp/32.png /tmp/48.png --raw=/tmp/256.png
+          cd ..
+          [ -f Cargo.lock ] || cargo generate-lockfile
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets
+          path: |
+            assets
+            Cargo.lock
+
+  windows:
+    needs: assets
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static # no Visual C++ runtime needed
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: assets }
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Start it, measure it, quit it
+        run: |
+          $exe = "target\release\pulsebar.exe"
+          $p = Start-Process $exe -PassThru
+          Start-Sleep 15
+          $p.Refresh()
+          if ($p.HasExited) { throw "pulsebar exited early with code $($p.ExitCode)" }
+          "memory {0:N1} MB, CPU time {1:N2} s in 15 s, file {2:N2} MB" -f ($p.WorkingSet64/1MB), $p.TotalProcessorTime.TotalSeconds, ((Get-Item $exe).Length/1MB)
+          Start-Process $exe -ArgumentList "--quit" -Wait
+          if (-not $p.WaitForExit(5000)) { throw "--quit did not stop pulsebar" }
+      - uses: actions/upload-artifact@v4
+        with: { name: pulsebar-windows, path: target/release/pulsebar.exe }
+
+  linux:
+    needs: assets
+    runs-on: ubuntu-latest
+    env:
+      TARGET: x86_64-unknown-linux-musl # static, so one build runs on every distro
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: assets }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deb
+            ~/.cargo/bin/cargo-generate-rpm
+          key: packagers-1
+      - run: rustup target add $TARGET
+      - run: cargo test --locked
+      - run: cargo build --locked --release --target $TARGET
+      - run: |
+          command -v cargo-deb || cargo install --locked cargo-deb
+          command -v cargo-generate-rpm || cargo install --locked cargo-generate-rpm
+          mkdir dist
+          cargo deb --no-build --target $TARGET -o dist/
+          cargo generate-rpm --target $TARGET -o dist/
+      - uses: actions/upload-artifact@v4
+        with: { name: pulsebar-linux, path: dist }
+
+  install-test:
+    needs: linux
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debian
+            image: debian:12
+            setup: apt-get update && apt-get install -y xvfb imagemagick procps ./dist/*.deb
+          - name: fedora
+            image: fedora:latest
+            setup: dnf install -y xorg-x11-server-Xvfb ImageMagick procps-ng ./dist/*.rpm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pulsebar-linux, path: dist }
+      - run: >
+          docker run --rm -v "$PWD:/w" -w /w ${{ matrix.image }}
+          bash -ec '${{ matrix.setup }}; bash tests/linux-smoke.sh ${{ matrix.name }}.png'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "screenshot-${{ matrix.name }}", path: "${{ matrix.name }}.png" }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux, install-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: pulsebar-*, path: dist, merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
