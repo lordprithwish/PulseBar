@@ -25,6 +25,8 @@ pub fn memory(s: &mut Stats) {
     s.ram_used = s.ram_total.saturating_sub(get("MemAvailable"));
     s.swap_total = get("SwapTotal");
     s.swap_used = s.swap_total.saturating_sub(get("SwapFree"));
+    s.limit_total = s.ram_total + s.swap_total;
+    s.limit_left = s.limit_total - s.ram_used - s.swap_used;
 }
 
 pub fn disks() -> HashMap<String, Disk> {

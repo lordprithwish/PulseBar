@@ -1,9 +1,12 @@
 //! Draws the bar into a premultiplied BGRA buffer.
-use crate::{config::Config, metrics::Stats};
+use crate::{config::Config, menu::Row, metrics::Stats};
 use ab_glyph::{point, Font, FontRef, PxScale, ScaleFont};
 use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
 const HEIGHT: f32 = 30.0;
+/// The logo cell, the only part that takes the mouse.
+const LOGO: f32 = 38.0;
+const ROW: f32 = 25.0;
 const PAD: f32 = 12.0;
 const GAP: f32 = 7.0;
 const SEP: f32 = 21.0;
@@ -22,6 +25,8 @@ pub struct Frame {
     pub w: u32,
     pub h: u32,
     pub bgra: Vec<u8>,
+    /// Left edge and width of the logo cell.
+    pub logo: (u32, u32),
 }
 
 struct Item {
@@ -81,6 +86,11 @@ fn items(s: &Stats, cfg: &Config) -> Vec<Item> {
             format!("{:>4.1}/{:.0}G", gib(s.ram_used), gib(s.ram_total)),
         ),
         item("SWAP", frac(s.swap_used, s.swap_total), format!("{:>4.1}G", gib(s.swap_used))),
+        item(
+            "LIMIT",
+            frac(s.limit_total.saturating_sub(s.limit_left), s.limit_total),
+            format!("{:>4.1}G left", gib(s.limit_left)),
+        ),
         item("DISK", s.disk_busy, format!("R {} W {}/s", rate(s.read), rate(s.write))),
         item(
             &s.volume,
@@ -106,6 +116,32 @@ fn slanted(x: f32, y: f32, w: f32, h: f32, slant: f32) -> Option<Path> {
     b.line_to(x, y + h);
     b.close();
     b.finish()
+}
+
+fn polygon(points: &[(f32, f32)]) -> Option<Path> {
+    let mut b = PathBuilder::new();
+    b.move_to(points[0].0, points[0].1);
+    for p in &points[1..] {
+        b.line_to(p.0, p.1);
+    }
+    b.close();
+    b.finish()
+}
+
+/// The Zenux Z, cut into three armour plates on a 20 x 20 grid.
+const Z: [(&[(f32, f32)], [u8; 3]); 3] = [
+    (&[(2.0, 2.0), (18.0, 2.0), (18.0, 5.0), (16.5, 6.5), (5.0, 6.5)], CYAN),
+    (&[(9.5, 7.5), (15.5, 7.5), (10.5, 12.5), (4.5, 12.5)], TEXT),
+    (&[(18.0, 18.0), (2.0, 18.0), (2.0, 15.0), (3.5, 13.5), (15.0, 13.5)], CYAN),
+];
+
+fn into_frame(pm: Pixmap, logo: (u32, u32)) -> Frame {
+    let (w, h) = (pm.width(), pm.height());
+    let mut bgra = pm.take();
+    for p in bgra.chunks_exact_mut(4) {
+        p.swap(0, 2);
+    }
+    Frame { w, h, bgra, logo }
 }
 
 /// Panel with two cut corners.
@@ -171,26 +207,45 @@ impl Renderer {
         let item_w = |i: &Item| {
             self.width(&i.label, label_px) + bar_w + self.width(&i.value, value_px) + 2.0 * GAP * s
         };
-        let total = items.iter().map(item_w).sum::<f32>()
-            + (items.len().saturating_sub(1)) as f32 * SEP * s
-            + 2.0 * PAD * s;
+        let logo_w = (LOGO * s).round();
+        let mut total = logo_w;
+        if !items.is_empty() {
+            total += items.iter().map(item_w).sum::<f32>()
+                + (items.len() - 1) as f32 * SEP * s
+                + 2.0 * PAD * s;
+        }
         let (w, h) = (total.ceil() as u32, (HEIGHT * s).ceil() as u32);
         let mut pm = Pixmap::new(w.max(1), h.max(1)).expect("the bar has a sane size");
         let id = Transform::identity();
         let (fw, fh) = (w as f32, h as f32);
 
         if let Some(p) = panel(fw, fh, 8.0 * s, 0.5) {
-            // Unlocked must be grabbable, and Windows ignores clicks on fully clear pixels.
-            let opacity = if cfg.locked { cfg.opacity } else { cfg.opacity.max(50) };
-            let alpha = (opacity as f32 * 2.55).round() as u8;
+            let alpha = (cfg.opacity as f32 * 2.55).round() as u8;
             pm.fill_path(&p, &paint([8, 12, 20], alpha), FillRule::Winding, id, None);
-            let (edge, a) = if cfg.locked { (CYAN, alpha / 2) } else { (AMBER, 255) };
             let stroke = Stroke { width: s, ..Stroke::default() };
-            pm.stroke_path(&p, &paint(edge, a), &stroke, id, None);
+            pm.stroke_path(&p, &paint(CYAN, alpha / 2), &stroke, id, None);
+        }
+
+        // The logo stays solid at any opacity, so the bar can always be found.
+        let logo_x = if cfg.logo_left { 0.0 } else { fw - logo_w };
+        if let Some(cell) = panel(logo_w, fh, 8.0 * s, 0.5) {
+            let at = Transform::from_translate(logo_x, 0.0);
+            pm.fill_path(&cell, &paint([10, 26, 40], 235), FillRule::Winding, at, None);
+            let stroke = Stroke { width: s, ..Stroke::default() };
+            pm.stroke_path(&cell, &paint(CYAN, 200), &stroke, at, None);
+        }
+        let k = s;
+        let at = Transform::from_row(k, 0.0, 0.0, k, logo_x + logo_w / 2.0 - 10.0 * k, fh / 2.0 - 10.0 * k);
+        for (points, color) in Z {
+            if let Some(p) = polygon(points) {
+                let glow = Stroke { width: 2.5, ..Stroke::default() };
+                pm.stroke_path(&p, &paint(CYAN, 40), &glow, at, None);
+                pm.fill_path(&p, &paint(color, 255), FillRule::Winding, at, None);
+            }
         }
 
         let mid = fh / 2.0;
-        let mut x = PAD * s;
+        let mut x = PAD * s + if cfg.logo_left { logo_w } else { 0.0 };
         for (n, item) in items.iter().enumerate() {
             if n > 0 {
                 if let Some(p) = slanted(x - SEP * s / 2.0 - SLANT * s / 2.0, mid - 7.0 * s, s, 14.0 * s, SLANT * s) {
@@ -221,11 +276,47 @@ impl Renderer {
             x += self.width(&item.value, value_px) + SEP * s;
         }
 
-        let mut bgra = pm.take();
-        for p in bgra.chunks_exact_mut(4) {
-            p.swap(0, 2);
+        into_frame(pm, (logo_x as u32, logo_w as u32))
+    }
+
+    /// A menu in the bar's style, for systems without a native one.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn draw_menu(&self, rows: &[Row], hover: Option<usize>, s: f32) -> Frame {
+        let px = 13.0 * s;
+        let row = ROW * s;
+        let widest = rows.iter().map(|r| self.width(&r.text, px)).fold(0.0, f32::max);
+        let (w, h) = (widest + 46.0 * s, rows.len() as f32 * row + 12.0 * s);
+        let mut pm = Pixmap::new(w.ceil() as u32, h.ceil() as u32).expect("the menu has a sane size");
+        let id = Transform::identity();
+        if let Some(p) = panel(pm.width() as f32, pm.height() as f32, 8.0 * s, 0.5) {
+            pm.fill_path(&p, &paint([8, 12, 20], 245), FillRule::Winding, id, None);
+            let stroke = Stroke { width: s, ..Stroke::default() };
+            pm.stroke_path(&p, &paint(CYAN, 160), &stroke, id, None);
         }
-        Frame { w: w.max(1), h: h.max(1), bgra }
+        for (i, r) in rows.iter().enumerate() {
+            let top = 6.0 * s + i as f32 * row;
+            let mid = top + row / 2.0;
+            if r.action.is_some() && hover == Some(i) {
+                if let Some(p) = slanted(4.0 * s, top, w - 11.0 * s, row, SLANT * s) {
+                    pm.fill_path(&p, &paint(CYAN, 60), FillRule::Winding, id, None);
+                }
+            }
+            if r.checked {
+                if let Some(p) = slanted(13.0 * s, mid - 5.0 * s, SEG_W * s, 10.0 * s, SLANT * s) {
+                    pm.fill_path(&p, &paint(CYAN, 255), FillRule::Winding, id, None);
+                }
+            }
+            let (x, color) = if r.action.is_some() { (28.0, TEXT) } else { (12.0, DIM) };
+            self.text(&mut pm, &r.text, x * s, mid, px, color);
+        }
+        into_frame(pm, (0, 0))
+    }
+
+    /// The row under a point of a menu drawn at the same scale.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn menu_row(rows: &[Row], y: i32, s: f32) -> Option<usize> {
+        let i = ((y as f32 - 6.0 * s) / (ROW * s)).floor();
+        (i >= 0.0 && (i as usize) < rows.len()).then_some(i as usize)
     }
 }
 
@@ -244,14 +335,31 @@ mod tests {
     }
 
     #[test]
+    fn menu_rows_match_the_mouse() {
+        let rows = crate::menu::rows(crate::menu::build(&Config::default(), false));
+        let f = Renderer::new().draw_menu(&rows, None, 2.0);
+        assert_eq!(Renderer::menu_row(&rows, 0, 2.0), None);
+        assert_eq!(Renderer::menu_row(&rows, 13, 2.0), Some(0));
+        assert_eq!(Renderer::menu_row(&rows, f.h as i32 - 14, 2.0), Some(rows.len() - 1));
+        assert_eq!(rows.last().and_then(|r| r.action), Some(crate::config::Action::Quit));
+    }
+
+    #[test]
     fn bar_size_is_stable_and_pixels_are_premultiplied() {
         let r = Renderer::new();
         let cfg = Config::default();
-        let idle = Stats { ram_total: 16 << 30, volume: "C:".into(), ..Stats::default() };
+        let idle = Stats { ram_total: 16 << 30, limit_total: 18 << 30, volume: "C:".into(), ..Stats::default() };
         let busy = Stats { cpu: 1.0, ram_used: 15 << 30, read: 3e9, write: 9e8, disk_busy: 1.0, ..idle.clone() };
         let (a, b) = (r.draw(&idle, &cfg, 1.0), r.draw(&busy, &cfg, 1.0));
         assert_eq!((a.w, a.h), (b.w, b.h));
         assert_eq!(b.bgra.len(), (b.w * b.h * 4) as usize);
+        // The logo sits at the end facing the middle, and survives hiding everything else.
+        assert_eq!(a.logo.0, 0);
+        let right = r.draw(&idle, &Config { logo_left: false, ..cfg.clone() }, 1.0);
+        assert_eq!(right.logo.0 + right.logo.1, right.w);
+        let only = r.draw(&idle, &Config { show: [false; 6], opacity: 0, ..cfg.clone() }, 1.0);
+        assert_eq!((only.w, only.logo), (a.logo.1, a.logo));
+        assert!(only.bgra.chunks(4).any(|p| p[3] == 255));
         assert!(b.bgra.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
     }
 }

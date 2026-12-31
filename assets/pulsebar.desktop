@@ -5,11 +5,7 @@ Comment=Transparent CPU, RAM, swap and disk overlay
 Exec=pulsebar
 Icon=pulsebar
 Categories=System;Monitor;
-Actions=lock;corner;autostart;quit;
-
-[Desktop Action lock]
-Name=Unlock to move / lock
-Exec=pulsebar --toggle-lock
+Actions=corner;autostart;quit;
 
 [Desktop Action corner]
 Name=Next corner

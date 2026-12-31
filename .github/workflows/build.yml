@@ -91,20 +91,20 @@ jobs:
         include:
           - name: debian
             image: debian:12
-            setup: apt-get update && apt-get install -y xvfb imagemagick procps ./dist/*.deb
+            setup: apt-get update && apt-get install -y xvfb imagemagick procps xdotool x11-utils ./dist/*.deb
           - name: fedora
             image: fedora:latest
-            setup: dnf install -y xorg-x11-server-Xvfb ImageMagick procps-ng ./dist/*.rpm
+            setup: dnf install -y xorg-x11-server-Xvfb ImageMagick procps-ng xdotool xwininfo ./dist/*.rpm
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: pulsebar-linux, path: dist }
       - run: >
           docker run --rm -v "$PWD:/w" -w /w ${{ matrix.image }}
-          bash -ec '${{ matrix.setup }}; bash tests/linux-smoke.sh ${{ matrix.name }}.png'
+          bash -ec '${{ matrix.setup }}; bash tests/linux-smoke.sh ${{ matrix.name }}'
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "screenshot-${{ matrix.name }}", path: "${{ matrix.name }}.png" }
+        with: { name: "screenshot-${{ matrix.name }}", path: "${{ matrix.name }}*.png" }
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

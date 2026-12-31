@@ -15,18 +15,16 @@ use config::{Action, Config, CORNERS, STATS};
 
 const HELP: &str = "Pulsebar: a tiny transparent system monitor bar
 
-  pulsebar                    start (if already running: unlock / lock it)
-  pulsebar --toggle-lock      unlock to drag it, or lock it
+  pulsebar                    start it, then drag the logo to move it or click the logo for the menu
   pulsebar --corner NAME      top-left, top-right, bottom-left, bottom-right
   pulsebar --next-corner
   pulsebar --opacity 0-100    background opacity
-  pulsebar --toggle STAT      cpu, ram, swap, disk, free
+  pulsebar --toggle STAT      cpu, ram, swap, limit, disk, free
   pulsebar --toggle-autostart start at login, or stop doing so
   pulsebar --quit";
 
 fn parse(args: &[&str]) -> Option<Action> {
     Some(match args {
-        ["--toggle-lock"] => Action::ToggleLock,
         ["--next-corner"] => Action::NextCorner,
         ["--corner", c] => Action::Corner(CORNERS.iter().position(|x| x.0 == *c)?),
         ["--opacity", o] => Action::Opacity(o.parse().ok()?),
@@ -43,10 +41,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let action = if args.is_empty() {
-        if platform::run() {
-            return;
-        }
-        Action::ToggleLock
+        platform::run();
+        return;
     } else if let Some(a) = parse(&args) {
         a
     } else {

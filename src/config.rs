@@ -1,10 +1,11 @@
 //! Settings, stored as `key=value` lines, and the actions that change them.
 use std::{fs, io, path::PathBuf};
 
-pub const STATS: [(&str, &str); 5] = [
+pub const STATS: [(&str, &str); 6] = [
     ("cpu", "CPU"),
     ("ram", "RAM"),
     ("swap", "Swap / page file"),
+    ("limit", "Memory left before the limit"),
     ("disk", "Disk read + write"),
     ("free", "Free space"),
 ];
@@ -27,14 +28,14 @@ pub struct Config {
     pub place: Place,
     /// Background opacity in percent; text and bars always stay solid.
     pub opacity: u8,
-    pub locked: bool,
-    pub show: [bool; 5],
+    /// Which end of the bar the logo is on. Corners keep it towards the middle of the screen.
+    pub logo_left: bool,
+    pub show: [bool; 6],
     pub scale: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
-    ToggleLock,
     Corner(usize),
     NextCorner,
     Opacity(u8),
@@ -45,7 +46,7 @@ pub enum Action {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { place: Place::Corner(1), opacity: 70, locked: true, show: [true; 5], scale: 1.0 }
+        Config { place: Place::Corner(1), opacity: 70, logo_left: true, show: [true; 6], scale: 1.0 }
     }
 }
 
@@ -88,7 +89,7 @@ impl Config {
                     }
                 }
                 "opacity" => c.opacity = v.parse().map_or(c.opacity, |o: u8| o.min(100)),
-                "locked" => c.locked = v != "false",
+                "logo" => c.logo_left = v != "right",
                 "scale" => {
                     if let Some(s) = v.parse::<f32>().ok().filter(|s| s.is_finite()) {
                         c.scale = s.clamp(0.5, 4.0);
@@ -101,9 +102,6 @@ impl Config {
                 }
             }
         }
-        if !c.show.contains(&true) {
-            c.show = [true; 5];
-        }
         c
     }
 
@@ -113,8 +111,10 @@ impl Config {
             Place::Custom(x, y) => format!("{x},{y}"),
         };
         let mut s = format!(
-            "place={place}\nopacity={}\nlocked={}\nscale={}\n",
-            self.opacity, self.locked, self.scale
+            "place={place}\nopacity={}\nlogo={}\nscale={}\n",
+            self.opacity,
+            if self.logo_left { "left" } else { "right" },
+            self.scale
         );
         for (stat, on) in STATS.iter().zip(self.show) {
             s += &format!("{}={on}\n", stat.0);
@@ -125,24 +125,31 @@ impl Config {
     /// Applies a settings change. Autostart and Quit belong to the platform code.
     pub fn apply(&mut self, a: Action) {
         match a {
-            Action::ToggleLock => self.locked = !self.locked,
-            Action::Corner(i) => self.place = Place::Corner(i % 4),
-            Action::NextCorner => {
-                self.place = Place::Corner(match self.place {
-                    Place::Corner(i) => (i + 1) % 4,
-                    Place::Custom(..) => 1,
-                })
+            Action::Corner(i) => {
+                self.place = Place::Corner(i % 4);
+                self.logo_left = matches!(i % 4, 1 | 2);
             }
+            Action::NextCorner => self.apply(Action::Corner(match self.place {
+                Place::Corner(i) => i + 1,
+                Place::Custom(..) => 1,
+            })),
             Action::Opacity(o) => self.opacity = o.min(100),
-            Action::ToggleStat(i) => {
-                self.show[i] = !self.show[i];
-                // An empty bar could not be seen or found again.
-                if !self.show.contains(&true) {
-                    self.show[i] = true;
-                }
-            }
+            // Hiding every stat is fine: the logo always stays.
+            Action::ToggleStat(i) => self.show[i] = !self.show[i],
             Action::ToggleAutostart | Action::Quit => {}
         }
+    }
+
+    /// Places the bar where it was dropped, snapping to a corner that is close enough.
+    pub fn drop_at(&mut self, at: (i32, i32), area: (i32, i32, i32, i32), w: i32, h: i32, margin: i32) {
+        for i in 0..4 {
+            let corner = Config { place: Place::Corner(i), ..self.clone() };
+            let (x, y) = corner.position(area, w, h, margin);
+            if (x - at.0).abs() <= margin * 4 && (y - at.1).abs() <= margin * 4 {
+                return self.apply(Action::Corner(i));
+            }
+        }
+        self.place = Place::Custom(at.0, at.1);
     }
 
     /// Top-left position of a `w` x `h` bar inside `area` (x, y, width, height).
@@ -159,6 +166,27 @@ impl Config {
     }
 }
 
+/// A press on the logo, which becomes a drag once the mouse really moves.
+#[derive(Clone, Copy, Debug)]
+pub struct Drag {
+    mouse: (i32, i32),
+    bar: (i32, i32),
+    pub moved: bool,
+}
+
+impl Drag {
+    pub fn new(mouse: (i32, i32), bar: (i32, i32)) -> Self {
+        Drag { mouse, bar, moved: false }
+    }
+
+    /// Where the bar belongs now, or None while this still counts as a click.
+    pub fn to(&mut self, mouse: (i32, i32)) -> Option<(i32, i32)> {
+        let (dx, dy) = (mouse.0 - self.mouse.0, mouse.1 - self.mouse.1);
+        self.moved |= dx.abs().max(dy.abs()) > 4;
+        self.moved.then_some((self.bar.0 + dx, self.bar.1 + dy))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,8 +196,8 @@ mod tests {
         let c = Config {
             place: Place::Custom(-300, 42),
             opacity: 25,
-            locked: false,
-            show: [true, false, true, false, true],
+            logo_left: false,
+            show: [true, false, true, false, true, false],
             scale: 1.5,
         };
         assert_eq!(Config::parse(&c.to_text()), c);
@@ -182,11 +210,25 @@ mod tests {
     }
 
     #[test]
-    fn last_stat_cannot_be_hidden() {
-        let mut c = Config { show: [true, false, false, false, false], ..Config::default() };
-        c.apply(Action::ToggleStat(0));
-        assert!(c.show[0]);
-        assert_eq!(Config::parse("cpu=false\nram=false\nswap=false\ndisk=false\nfree=false").show, [true; 5]);
+    fn dropping_snaps_to_near_corners() {
+        let area = (0, 0, 1000, 500);
+        let mut c = Config::default();
+        c.drop_at((30, 25), area, 100, 20, 8);
+        assert_eq!((c.place, c.logo_left), (Place::Corner(0), false));
+        c.drop_at((880, 470), area, 100, 20, 8);
+        assert_eq!((c.place, c.logo_left), (Place::Corner(2), true));
+        c.drop_at((400, 200), area, 100, 20, 8);
+        assert_eq!((c.place, c.logo_left), (Place::Custom(400, 200), true));
+    }
+
+    #[test]
+    fn small_movements_are_clicks() {
+        let mut d = Drag::new((10, 10), (100, 100));
+        assert_eq!(d.to((13, 8)), None);
+        assert_eq!(d.to((30, 5)), Some((120, 95)));
+        // Coming back does not turn a drag into a click again.
+        assert_eq!(d.to((10, 10)), Some((100, 100)));
+        assert!(d.moved);
     }
 
     #[test]

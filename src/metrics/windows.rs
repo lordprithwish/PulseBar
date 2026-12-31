@@ -48,6 +48,9 @@ pub fn memory(s: &mut Stats) {
         if GlobalMemoryStatusEx(&mut m) != 0 {
             s.ram_total = m.ullTotalPhys;
             s.ram_used = m.ullTotalPhys - m.ullAvailPhys;
+            // Despite the names, these are the commit limit and what is left of it.
+            s.limit_total = m.ullTotalPageFile;
+            s.limit_left = m.ullAvailPageFile;
         }
         let mut info = zeroed();
         GetSystemInfo(&mut info);

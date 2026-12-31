@@ -9,6 +9,9 @@ pub struct Stats {
     pub ram_total: u64,
     pub swap_used: u64,
     pub swap_total: u64,
+    /// All the memory programs can still be given before the system runs out.
+    pub limit_left: u64,
+    pub limit_total: u64,
     /// Bytes per second over all physical disks.
     pub read: f64,
     pub write: f64,

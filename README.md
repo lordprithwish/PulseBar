@@ -13,10 +13,12 @@ A tiny transparent, click-through bar showing CPU, RAM, swap / page file, disk s
 
 ## Controls
 
-- **Tray icon:** unlock to drag, corner, background opacity, show/hide stats, start at login, quit.
-- **No tray (stock GNOME on Fedora):** right-click Pulsebar in the app grid, or open it again to unlock/lock.
-  While unlocked on Linux: drag to move, right-click for the next corner, scroll for opacity.
+- **Drag the Z logo** to move the bar. It snaps into place near a corner.
+- **Click the Z logo** (or the tray icon) for the menu: corner, background opacity, which stats to show, start at login, quit.
+- **Everything else ignores the mouse,** so clicks go to the window below. Hide every stat and only the logo stays.
 - **Command line:** `pulsebar --help`
+
+LIMIT is how much more memory programs can be given before the system runs out.
 
 Settings live in `%APPDATA%\pulsebar.conf` or `~/.config/pulsebar.conf`. `scale=1.5` there makes the bar bigger.
 

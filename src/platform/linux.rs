@@ -1,7 +1,7 @@
 //! X11 overlay (also through XWayland) and StatusNotifier tray for Linux.
 use crate::{
-    config::{Action, Config, Place},
-    menu::{self, Entry},
+    config::{Action, Config, Drag, Place},
+    menu::{self, Entry, Row},
     metrics::{Sampler, Stats},
     render::{Frame, Renderer},
 };
@@ -121,6 +121,16 @@ impl ksni::Tray for Tray {
     }
 }
 
+/// The logo's own menu. The tray one is drawn by the desktop, when it has a tray.
+struct Popup {
+    win: Window,
+    rows: Vec<Row>,
+    frame: Frame,
+    hover: Option<usize>,
+    /// When the mouse left. Wayland hides clicks on other windows, so staying away closes the menu too.
+    left: Option<Instant>,
+}
+
 struct Bar {
     x: RustConnection,
     root: Window,
@@ -132,6 +142,9 @@ struct Bar {
     renderer: Renderer,
     frame: Frame,
     pos: (i32, i32),
+    visual: Visualid,
+    colormap: Colormap,
+    popup: Option<Popup>,
 }
 
 impl Bar {
@@ -156,7 +169,8 @@ impl Bar {
             .override_redirect(1)
             .event_mask(
                 EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::BUTTON1_MOTION,
-            );
+            )
+            .cursor(hand(&x)?);
         x.create_window(32, win, screen.root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, visual, &aux)?.check()?;
         x.create_gc(gc, win, &CreateGCAux::new())?;
         x.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, b"Pulsebar")?;
@@ -168,7 +182,7 @@ impl Bar {
             .map_or(1.0, |d| (d / 96.0).clamp(1.0, 4.0));
         let renderer = Renderer::new();
         let frame = renderer.draw(&stats, &cfg, dpi * cfg.scale);
-        let mut bar = Bar { x, root: screen.root, win, gc, dpi, cfg, stats, renderer, frame, pos: (0, 0) };
+        let mut bar = Bar { x, root: screen.root, win, gc, dpi, cfg, stats, renderer, frame, pos: (0, 0), visual, colormap: cmap, popup: None };
         bar.redraw(true)?;
         bar.x.map_window(win)?;
         bar.x.flush()?;
@@ -177,11 +191,19 @@ impl Bar {
 
     /// The primary monitor without panels, or the whole desktop for a dragged bar.
     fn area(&self) -> Res<(i32, i32, i32, i32)> {
-        let g = self.x.get_geometry(self.root)?.reply()?;
-        let all = (0, 0, g.width as i32, g.height as i32);
         if matches!(self.cfg.place, Place::Custom(..)) {
-            return Ok(all);
+            return self.desktop();
         }
+        self.work_area()
+    }
+
+    fn desktop(&self) -> Res<(i32, i32, i32, i32)> {
+        let g = self.x.get_geometry(self.root)?.reply()?;
+        Ok((0, 0, g.width as i32, g.height as i32))
+    }
+
+    fn work_area(&self) -> Res<(i32, i32, i32, i32)> {
+        let all = self.desktop()?;
         let monitors = self.x.randr_get_monitors(self.root, true)?.reply().map(|r| r.monitors).unwrap_or_default();
         let (x, y, w, h) = monitors
             .iter()
@@ -202,10 +224,72 @@ impl Bar {
     }
 
     fn put(&self) -> Res<()> {
-        let f = &self.frame;
-        self.x.put_image(
-            ImageFormat::Z_PIXMAP, self.win, self.gc, f.w as u16, f.h as u16, 0, 0, 0, 32, &f.bgra,
+        let windows = [Some((self.win, &self.frame)), self.popup.as_ref().map(|p| (p.win, &p.frame))];
+        for (win, f) in windows.into_iter().flatten() {
+            self.x.put_image(
+                ImageFormat::Z_PIXMAP, win, self.gc, f.w as u16, f.h as u16, 0, 0, 0, 32, &f.bgra,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn scale(&self) -> f32 {
+        self.dpi * self.cfg.scale
+    }
+
+    /// Opens the menu next to the logo, on whichever side has room.
+    fn open_popup(&mut self) -> Res<()> {
+        let rows = menu::rows(menu::build(&self.cfg, autostart()));
+        let frame = self.renderer.draw_menu(&rows, None, self.scale());
+        let (w, h) = (frame.w as i32, frame.h as i32);
+        let (_, _, dw, dh) = self.desktop()?;
+        let x = (self.pos.0 + self.frame.logo.0 as i32).min(dw - w).max(0);
+        let below = self.pos.1 + self.frame.h as i32 + 4;
+        let y = if below + h <= dh { below } else { (self.pos.1 - h - 4).max(0) };
+        let win = self.x.generate_id()?;
+        let mask = EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION | EventMask::ENTER_WINDOW | EventMask::LEAVE_WINDOW;
+        let aux = CreateWindowAux::new()
+            .colormap(self.colormap)
+            .border_pixel(0)
+            .background_pixel(0)
+            .override_redirect(1)
+            .event_mask(EventMask::EXPOSURE | mask);
+        self.x.create_window(
+            32, win, self.root, x as i16, y as i16, w as u16, h as u16, 0, WindowClass::INPUT_OUTPUT, self.visual, &aux,
         )?;
+        self.x.map_window(win)?;
+        self.popup = Some(Popup { win, rows, frame, hover: None, left: None });
+        // Sends every click here while the menu is open, so one outside can close it.
+        self.x
+            .grab_pointer(
+                false, win, mask, GrabMode::ASYNC, GrabMode::ASYNC, x11rb::NONE, x11rb::NONE, x11rb::CURRENT_TIME,
+            )?
+            .reply()?;
+        self.put()
+    }
+
+    fn close_popup(&mut self) -> Res<()> {
+        if let Some(p) = self.popup.take() {
+            self.x.ungrab_pointer(x11rb::CURRENT_TIME)?;
+            self.x.destroy_window(p.win)?;
+        }
+        Ok(())
+    }
+
+    /// The menu row under a point of the menu window.
+    fn row_at(&self, x: i16, y: i16) -> Option<usize> {
+        let p = self.popup.as_ref()?;
+        let inside = x >= 0 && y >= 0 && (x as u32) < p.frame.w && (y as u32) < p.frame.h;
+        if inside { Renderer::menu_row(&p.rows, y as i32, self.scale()) } else { None }
+    }
+
+    fn hover(&mut self, row: Option<usize>) -> Res<()> {
+        let scale = self.scale();
+        if let Some(p) = self.popup.as_mut().filter(|p| p.hover != row) {
+            p.hover = row;
+            p.frame = self.renderer.draw_menu(&p.rows, row, scale);
+            self.put()?;
+        }
         Ok(())
     }
 
@@ -217,9 +301,9 @@ impl Bar {
             let margin = (8.0 * self.dpi) as i32;
             self.pos = self.cfg.position(self.area()?, w as i32, h as i32, margin);
             aux = aux.x(self.pos.0).y(self.pos.1).width(w).height(h);
-            // An empty input shape lets every click fall through to what is below.
-            let full = [Rectangle { x: 0, y: 0, width: w as u16, height: h as u16 }];
-            let rects = if self.cfg.locked { &full[..0] } else { &full[..] };
+            // Only the logo takes the mouse; clicks anywhere else go to what is below.
+            let (lx, lw) = self.frame.logo;
+            let rects = &[Rectangle { x: lx as i16, y: 0, width: lw as u16, height: h as u16 }];
             self.x.shape_rectangles(
                 shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, self.win, 0, 0, rects,
             )?;
@@ -231,11 +315,21 @@ impl Bar {
     }
 }
 
-/// Returns false when the bar is already running.
-pub fn run() -> bool {
+/// The hand cursor every X server has.
+fn hand(x: &RustConnection) -> Res<Cursor> {
+    const HAND2: u16 = 60;
+    let (font, cursor) = (x.generate_id()?, x.generate_id()?);
+    x.open_font(font, b"cursor")?;
+    x.create_glyph_cursor(cursor, font, font, HAND2, HAND2 + 1, 0, 0, 0, u16::MAX, u16::MAX, u16::MAX)?;
+    x.close_font(font)?;
+    Ok(cursor)
+}
+
+/// Does nothing when the bar is already running.
+pub fn run() {
     let listener = match address().and_then(|a| UnixListener::bind_addr(&a)) {
         Ok(l) => l,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return false,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return,
         Err(e) => {
             eprintln!("pulsebar: {e}");
             std::process::exit(1);
@@ -245,7 +339,6 @@ pub fn run() -> bool {
         eprintln!("pulsebar: {e}");
         std::process::exit(1);
     }
-    true
 }
 
 fn main_loop(listener: UnixListener) -> Res<()> {
@@ -257,7 +350,7 @@ fn main_loop(listener: UnixListener) -> Res<()> {
     wake_rx.set_nonblocking(true)?;
     let mut tray: Option<Handle<Tray>> = None;
     let mut ticks = 0u32;
-    let mut grab: Option<(i32, i32)> = None;
+    let mut drag: Option<Drag> = None;
     let mut next = Instant::now();
 
     loop {
@@ -269,6 +362,9 @@ fn main_loop(listener: UnixListener) -> Res<()> {
                 tray = t.spawn().ok();
             }
             ticks = ticks.saturating_add(1);
+            if bar.popup.as_ref().and_then(|p| p.left).is_some_and(|t| t.elapsed().as_millis() > 1500) {
+                bar.close_popup()?;
+            }
             bar.stats = sampler.sample();
             bar.redraw(false)?;
             next = now + Duration::from_secs(1);
@@ -280,29 +376,53 @@ fn main_loop(listener: UnixListener) -> Res<()> {
             match event {
                 Event::Expose(_) => bar.put()?,
                 Event::RandrScreenChangeNotify(_) => bar.redraw(true)?,
-                Event::ButtonPress(e) => match e.detail {
-                    1 => grab = Some((e.root_x as i32 - bar.pos.0, e.root_y as i32 - bar.pos.1)),
-                    3 => actions.push(Action::NextCorner),
-                    4 => actions.push(Action::Opacity(bar.cfg.opacity.saturating_add(5))),
-                    5 => actions.push(Action::Opacity(bar.cfg.opacity.saturating_sub(5))),
-                    _ => {}
-                },
+                Event::ButtonPress(e) if bar.popup.is_some() => {
+                    // Wheel events are buttons 4 and up.
+                    if e.detail <= 3 {
+                        let row = bar.row_at(e.event_x, e.event_y);
+                        let picked = bar.popup.as_ref().zip(row).map(|(p, i)| p.rows[i].action);
+                        // A heading keeps the menu open; anything else closes it.
+                        if picked != Some(None) {
+                            bar.close_popup()?;
+                            actions.extend(picked.flatten());
+                        }
+                    }
+                }
+                Event::ButtonPress(e) if e.detail == 1 => {
+                    drag = Some(Drag::new((e.root_x as i32, e.root_y as i32), bar.pos));
+                }
+                Event::ButtonPress(e) if e.detail == 3 => bar.open_popup()?,
+                Event::MotionNotify(e) if bar.popup.is_some() => {
+                    let row = bar.row_at(e.event_x, e.event_y);
+                    bar.hover(row)?;
+                }
                 Event::MotionNotify(e) => {
-                    if let Some((gx, gy)) = grab {
-                        bar.pos = (e.root_x as i32 - gx, e.root_y as i32 - gy);
-                        let aux = ConfigureWindowAux::new().x(bar.pos.0).y(bar.pos.1);
+                    if let Some(to) = drag.as_mut().and_then(|d| d.to((e.root_x as i32, e.root_y as i32))) {
+                        bar.pos = to;
+                        let aux = ConfigureWindowAux::new().x(to.0).y(to.1);
                         bar.x.configure_window(bar.win, &aux)?;
-                        bar.cfg.place = Place::Custom(bar.pos.0, bar.pos.1);
                     }
                 }
-                Event::ButtonRelease(e) if e.detail == 1 && grab.take().is_some() => {
-                    bar.redraw(true)?;
-                    let _ = bar.cfg.save();
-                    if let Some(t) = &tray {
-                        let c = bar.cfg.clone();
-                        t.update(move |t| t.cfg = c);
+                Event::EnterNotify(_) | Event::LeaveNotify(_) => {
+                    if let Some(p) = &mut bar.popup {
+                        p.left = matches!(event, Event::LeaveNotify(_)).then(Instant::now);
                     }
                 }
+                Event::ButtonRelease(e) if e.detail == 1 => match drag.take() {
+                    Some(d) if d.moved => {
+                        let (w, h) = (bar.frame.w as i32, bar.frame.h as i32);
+                        let area = bar.work_area()?;
+                        bar.cfg.drop_at(bar.pos, area, w, h, (8.0 * bar.dpi) as i32);
+                        bar.redraw(true)?;
+                        let _ = bar.cfg.save();
+                        if let Some(t) = &tray {
+                            let c = bar.cfg.clone();
+                            t.update(move |t| t.cfg = c);
+                        }
+                    }
+                    Some(_) => bar.open_popup()?,
+                    None => {}
+                },
                 _ => {}
             }
         }
