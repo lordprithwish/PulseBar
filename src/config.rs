@@ -141,15 +141,22 @@ impl Config {
     }
 
     /// Places the bar where it was dropped, snapping to a corner that is close enough.
-    pub fn drop_at(&mut self, at: (i32, i32), area: (i32, i32, i32, i32), w: i32, h: i32, margin: i32) {
+    /// `area` is the screen it was dropped on, and `main` says whether that is the main one.
+    pub fn drop_at(&mut self, at: (i32, i32), area: (i32, i32, i32, i32), main: bool, w: i32, h: i32, margin: i32) {
+        self.place = Place::Custom(at.0, at.1);
         for i in 0..4 {
             let corner = Config { place: Place::Corner(i), ..self.clone() };
             let (x, y) = corner.position(area, w, h, margin);
             if (x - at.0).abs() <= margin * 4 && (y - at.1).abs() <= margin * 4 {
-                return self.apply(Action::Corner(i));
+                self.apply(Action::Corner(i));
+                break;
             }
         }
-        self.place = Place::Custom(at.0, at.1);
+        // Named corners mean the main screen, so elsewhere keep the exact spot.
+        if !main || matches!(self.place, Place::Custom(..)) {
+            let (x, y) = self.position(area, w, h, margin);
+            self.place = Place::Custom(x, y);
+        }
     }
 
     /// Top-left position of a `w` x `h` bar inside `area` (x, y, width, height).
@@ -213,12 +220,23 @@ mod tests {
     fn dropping_snaps_to_near_corners() {
         let area = (0, 0, 1000, 500);
         let mut c = Config::default();
-        c.drop_at((30, 25), area, 100, 20, 8);
+        c.drop_at((30, 25), area, true, 100, 20, 8);
         assert_eq!((c.place, c.logo_left), (Place::Corner(0), false));
-        c.drop_at((880, 470), area, 100, 20, 8);
+        c.drop_at((880, 470), area, true, 100, 20, 8);
         assert_eq!((c.place, c.logo_left), (Place::Corner(2), true));
-        c.drop_at((400, 200), area, 100, 20, 8);
+        c.drop_at((400, 200), area, true, 100, 20, 8);
         assert_eq!((c.place, c.logo_left), (Place::Custom(400, 200), true));
+    }
+
+    #[test]
+    fn dropping_on_another_screen_stays_there() {
+        let second = (1000, 0, 1000, 500);
+        let mut c = Config::default();
+        c.drop_at((1020, 20), second, false, 100, 20, 8);
+        assert_eq!((c.place, c.logo_left), (Place::Custom(1008, 8), false));
+        // Dropped half outside: saved where it is shown, so a restart finds the same screen.
+        c.drop_at((960, 200), second, false, 100, 20, 8);
+        assert_eq!(c.place, Place::Custom(1000, 200));
     }
 
     #[test]

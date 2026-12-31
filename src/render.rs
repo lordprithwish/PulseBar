@@ -43,7 +43,14 @@ fn gib(b: u64) -> f64 {
     b as f64 / (1u64 << 30) as f64
 }
 
-/// Always 4 characters, so the bar never changes width between refreshes.
+/// One decimal while it fits in `width` characters, none after that.
+/// The bar must not change width between refreshes, or the logo would move.
+fn number(v: f64, width: usize) -> String {
+    let s = format!("{v:>width$.1}");
+    if s.len() <= width { s } else { format!("{v:>width$.0}") }
+}
+
+/// Always 4 characters.
 fn rate(bytes: f64) -> String {
     let k = bytes / 1024.0;
     if k < 999.5 {
@@ -51,7 +58,7 @@ fn rate(bytes: f64) -> String {
     } else if k / 1024.0 < 999.5 {
         format!("{:>3.0}M", k / 1024.0)
     } else {
-        format!("{:>3.1}G", k / 1048576.0)
+        format!("{}G", number(k / 1048576.0, 3))
     }
 }
 
@@ -60,7 +67,7 @@ fn space(bytes: u64) -> String {
     if g < 999.5 {
         format!("{g:>3.0}G")
     } else {
-        format!("{:>3.1}T", g / 1024.0)
+        format!("{}T", number(g / 1024.0, 3))
     }
 }
 
@@ -83,13 +90,13 @@ fn items(s: &Stats, cfg: &Config) -> Vec<Item> {
         item(
             "RAM",
             frac(s.ram_used, s.ram_total),
-            format!("{:>4.1}/{:.0}G", gib(s.ram_used), gib(s.ram_total)),
+            format!("{}/{:.0}G", number(gib(s.ram_used), 4), gib(s.ram_total)),
         ),
-        item("SWAP", frac(s.swap_used, s.swap_total), format!("{:>4.1}G", gib(s.swap_used))),
+        item("SWAP", frac(s.swap_used, s.swap_total), format!("{}G", number(gib(s.swap_used), 4))),
         item(
             "LIMIT",
             frac(s.limit_total.saturating_sub(s.limit_left), s.limit_total),
-            format!("{:>4.1}G left", gib(s.limit_left)),
+            format!("{}G left", number(gib(s.limit_left), 4)),
         ),
         item("DISK", s.disk_busy, format!("R {} W {}/s", rate(s.read), rate(s.write))),
         item(
@@ -199,8 +206,16 @@ impl Renderer {
         }
     }
 
-    pub fn draw(&self, stats: &Stats, cfg: &Config, scale: f32) -> Frame {
-        let s = scale;
+    /// Draws the bar, smaller than asked if it would not fit in `max_w`: the logo must stay on screen.
+    pub fn draw(&self, stats: &Stats, cfg: &Config, scale: f32, max_w: i32) -> Frame {
+        let f = self.draw_at(stats, cfg, scale);
+        if f.w as i32 <= max_w || max_w <= 0 {
+            return f;
+        }
+        self.draw_at(stats, cfg, scale * 0.99 * max_w as f32 / f.w as f32)
+    }
+
+    fn draw_at(&self, stats: &Stats, cfg: &Config, s: f32) -> Frame {
         let (label_px, value_px) = (12.5 * s, 15.0 * s);
         let bar_w = (SEGMENTS as f32 * SEG_STEP + SLANT) * s;
         let items = items(stats, cfg);
@@ -234,8 +249,7 @@ impl Renderer {
             let stroke = Stroke { width: s, ..Stroke::default() };
             pm.stroke_path(&cell, &paint(CYAN, 200), &stroke, at, None);
         }
-        let k = s;
-        let at = Transform::from_row(k, 0.0, 0.0, k, logo_x + logo_w / 2.0 - 10.0 * k, fh / 2.0 - 10.0 * k);
+        let at = Transform::from_row(s, 0.0, 0.0, s, logo_x + logo_w / 2.0 - 10.0 * s, fh / 2.0 - 10.0 * s);
         for (points, color) in Z {
             if let Some(p) = polygon(points) {
                 let glow = Stroke { width: 2.5, ..Stroke::default() };
@@ -326,12 +340,30 @@ mod tests {
 
     #[test]
     fn rates_keep_their_width() {
-        for b in [0.0, 900.0, 1023.0 * 1024.0, 5e6, 1047.9e6, 1.05e9, 7e9] {
+        for b in [0.0, 900.0, 1023.0 * 1024.0, 5e6, 1047.9e6, 1.05e9, 7e9, 10.7e9, 14e9] {
             assert_eq!(rate(b).len(), 4, "{b} -> {}", rate(b));
         }
         assert_eq!(rate(85.0 * 1048576.0), " 85M");
         assert_eq!(space(217 << 30), "217G");
         assert_eq!(space(2 << 40), "2.0T");
+    }
+
+    #[test]
+    fn big_memory_keeps_the_width() {
+        let r = Renderer::new();
+        let at = |gb: u64| Stats { ram_used: gb << 30, limit_left: gb << 30, ram_total: 128 << 30, ..Stats::default() };
+        let w = |gb| r.draw(&at(gb), &Config::default(), 1.0, 9999).w;
+        assert_eq!(w(99), w(100));
+        assert_eq!([number(99.94, 4), number(99.96, 4), number(9.0, 4)], ["99.9", " 100", " 9.0"]);
+    }
+
+    #[test]
+    fn shrinks_to_fit_small_screens() {
+        let r = Renderer::new();
+        let cfg = Config { logo_left: false, ..Config::default() };
+        let f = r.draw(&Stats::default(), &cfg, 1.5, 1000);
+        assert!(f.w <= 1000 && f.w > 950, "{}", f.w);
+        assert_eq!(f.logo.0 + f.logo.1, f.w);
     }
 
     #[test]
@@ -350,14 +382,14 @@ mod tests {
         let cfg = Config::default();
         let idle = Stats { ram_total: 16 << 30, limit_total: 18 << 30, volume: "C:".into(), ..Stats::default() };
         let busy = Stats { cpu: 1.0, ram_used: 15 << 30, read: 3e9, write: 9e8, disk_busy: 1.0, ..idle.clone() };
-        let (a, b) = (r.draw(&idle, &cfg, 1.0), r.draw(&busy, &cfg, 1.0));
+        let (a, b) = (r.draw(&idle, &cfg, 1.0, 9999), r.draw(&busy, &cfg, 1.0, 9999));
         assert_eq!((a.w, a.h), (b.w, b.h));
         assert_eq!(b.bgra.len(), (b.w * b.h * 4) as usize);
         // The logo sits at the end facing the middle, and survives hiding everything else.
         assert_eq!(a.logo.0, 0);
-        let right = r.draw(&idle, &Config { logo_left: false, ..cfg.clone() }, 1.0);
+        let right = r.draw(&idle, &Config { logo_left: false, ..cfg.clone() }, 1.0, 9999);
         assert_eq!(right.logo.0 + right.logo.1, right.w);
-        let only = r.draw(&idle, &Config { show: [false; 6], opacity: 0, ..cfg.clone() }, 1.0);
+        let only = r.draw(&idle, &Config { show: [false; 6], opacity: 0, ..cfg.clone() }, 1.0, 9999);
         assert_eq!((only.w, only.logo), (a.logo.1, a.logo));
         assert!(only.bgra.chunks(4).any(|p| p[3] == 255));
         assert!(b.bgra.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));

@@ -44,6 +44,17 @@ pub fn notify(quit: bool) {
     }
 }
 
+/// Anyone on this computer can connect to an abstract socket, so check who did.
+fn same_user(s: &UnixStream) -> bool {
+    unsafe {
+        let mut who: libc::ucred = std::mem::zeroed();
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let out = &mut who as *mut libc::ucred as *mut libc::c_void;
+        libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, out, &mut len) == 0
+            && who.uid == libc::getuid()
+    }
+}
+
 fn autostart_file() -> PathBuf {
     Config::path().with_file_name("autostart").join("pulsebar.desktop")
 }
@@ -145,6 +156,8 @@ struct Bar {
     visual: Visualid,
     colormap: Colormap,
     popup: Option<Popup>,
+    /// Widest the bar may be on its screen.
+    max_w: i32,
 }
 
 impl Bar {
@@ -181,20 +194,27 @@ impl Bar {
             .and_then(|db| db.get_value::<f32>("Xft.dpi", "").ok().flatten())
             .map_or(1.0, |d| (d / 96.0).clamp(1.0, 4.0));
         let renderer = Renderer::new();
-        let frame = renderer.draw(&stats, &cfg, dpi * cfg.scale);
-        let mut bar = Bar { x, root: screen.root, win, gc, dpi, cfg, stats, renderer, frame, pos: (0, 0), visual, colormap: cmap, popup: None };
+        let frame = renderer.draw(&stats, &cfg, dpi * cfg.scale, 0);
+        let mut bar = Bar {
+            x,
+            root: screen.root,
+            win,
+            gc,
+            dpi,
+            cfg,
+            stats,
+            renderer,
+            frame,
+            pos: (0, 0),
+            visual,
+            colormap: cmap,
+            popup: None,
+            max_w: 0,
+        };
         bar.redraw(true)?;
         bar.x.map_window(win)?;
         bar.x.flush()?;
         Ok(bar)
-    }
-
-    /// The primary monitor without panels, or the whole desktop for a dragged bar.
-    fn area(&self) -> Res<(i32, i32, i32, i32)> {
-        if matches!(self.cfg.place, Place::Custom(..)) {
-            return self.desktop();
-        }
-        self.work_area()
     }
 
     fn desktop(&self) -> Res<(i32, i32, i32, i32)> {
@@ -202,14 +222,20 @@ impl Bar {
         Ok((0, 0, g.width as i32, g.height as i32))
     }
 
-    fn work_area(&self) -> Res<(i32, i32, i32, i32)> {
+    /// The monitor under a point, or else the main one, without panels.
+    fn work_area(&self, near: Option<(i32, i32)>) -> Res<(i32, i32, i32, i32)> {
         let all = self.desktop()?;
         let monitors = self.x.randr_get_monitors(self.root, true)?.reply().map(|r| r.monitors).unwrap_or_default();
-        let (x, y, w, h) = monitors
-            .iter()
-            .find(|m| m.primary)
-            .or(monitors.first())
-            .map_or(all, |m| (m.x as i32, m.y as i32, m.width as i32, m.height as i32));
+        let mut areas: Vec<_> =
+            monitors.iter().map(|m| (m.x as i32, m.y as i32, m.width as i32, m.height as i32)).collect();
+        // Main one first.
+        if let Some(i) = monitors.iter().position(|m| m.primary) {
+            areas.swap(0, i);
+        }
+        let under = near.and_then(|(px, py)| {
+            areas.iter().find(|(x, y, w, h)| (*x..x + w).contains(&px) && (*y..y + h).contains(&py))
+        });
+        let (x, y, w, h) = *under.or(areas.first()).unwrap_or(&all);
         let atom = self.x.intern_atom(false, b"_NET_WORKAREA")?.reply()?.atom;
         let prop = self.x.get_property(false, self.root, atom, AtomEnum::CARDINAL, 0, 4)?.reply()?;
         let work: Vec<i32> = prop.value32().map(|v| v.map(|n| n as i32).collect()).unwrap_or_default();
@@ -294,12 +320,22 @@ impl Bar {
     }
 
     fn redraw(&mut self, place: bool) -> Res<()> {
-        self.frame = self.renderer.draw(&self.stats, &self.cfg, self.dpi * self.cfg.scale);
+        let margin = (8.0 * self.dpi) as i32;
+        let mut area = None;
+        if place {
+            let near = match self.cfg.place {
+                Place::Custom(x, y) => Some((x, y)),
+                Place::Corner(_) => None,
+            };
+            let a = self.work_area(near)?;
+            self.max_w = a.2 - 2 * margin;
+            area = Some(a);
+        }
+        self.frame = self.renderer.draw(&self.stats, &self.cfg, self.scale(), self.max_w);
         let (w, h) = (self.frame.w, self.frame.h);
         let mut aux = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
-        if place {
-            let margin = (8.0 * self.dpi) as i32;
-            self.pos = self.cfg.position(self.area()?, w as i32, h as i32, margin);
+        if let Some(area) = area {
+            self.pos = self.cfg.position(area, w as i32, h as i32, margin);
             aux = aux.x(self.pos.0).y(self.pos.1).width(w).height(h);
             // Only the logo takes the mouse; clicks anywhere else go to what is below.
             let (lx, lw) = self.frame.logo;
@@ -338,6 +374,14 @@ pub fn run() {
     if let Err(e) = main_loop(listener) {
         eprintln!("pulsebar: {e}");
         std::process::exit(1);
+    }
+}
+
+/// The tray draws its menu from its own copy of the settings.
+fn sync_tray(tray: &Option<Handle<Tray>>, cfg: &Config) {
+    if let Some(t) = tray {
+        let c = cfg.clone();
+        t.update(move |t| t.cfg = c);
     }
 }
 
@@ -411,14 +455,12 @@ fn main_loop(listener: UnixListener) -> Res<()> {
                 Event::ButtonRelease(e) if e.detail == 1 => match drag.take() {
                     Some(d) if d.moved => {
                         let (w, h) = (bar.frame.w as i32, bar.frame.h as i32);
-                        let area = bar.work_area()?;
-                        bar.cfg.drop_at(bar.pos, area, w, h, (8.0 * bar.dpi) as i32);
+                        let area = bar.work_area(Some((bar.pos.0 + w / 2, bar.pos.1 + h / 2)))?;
+                        let main = area == bar.work_area(None)?;
+                        bar.cfg.drop_at(bar.pos, area, main, w, h, (8.0 * bar.dpi) as i32);
                         bar.redraw(true)?;
                         let _ = bar.cfg.save();
-                        if let Some(t) = &tray {
-                            let c = bar.cfg.clone();
-                            t.update(move |t| t.cfg = c);
-                        }
+                        sync_tray(&tray, &bar.cfg);
                     }
                     Some(_) => bar.open_popup()?,
                     None => {}
@@ -427,6 +469,9 @@ fn main_loop(listener: UnixListener) -> Res<()> {
             }
         }
         while let Ok((mut s, _)) = listener.accept() {
+            if !same_user(&s) {
+                continue;
+            }
             let _ = s.set_read_timeout(Some(Duration::from_millis(100)));
             let mut b = [0];
             if s.read_exact(&mut b).is_ok() {
@@ -455,10 +500,7 @@ fn main_loop(listener: UnixListener) -> Res<()> {
                 let _ = bar.cfg.save();
             }
             bar.redraw(true)?;
-            if let Some(t) = &tray {
-                let c = bar.cfg.clone();
-                t.update(move |t| t.cfg = c);
-            }
+            sync_tray(&tray, &bar.cfg);
         }
         bar.x.flush()?;
 

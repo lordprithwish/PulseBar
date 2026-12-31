@@ -22,14 +22,10 @@ jobs:
           for s in 16 24 32 48 256; do rsvg-convert -w $s -h $s pulsebar.svg -o /tmp/$s.png; done
           cp /tmp/256.png pulsebar.png
           icotool -c -o pulsebar.ico /tmp/16.png /tmp/24.png /tmp/32.png /tmp/48.png --raw=/tmp/256.png
-          cd ..
-          [ -f Cargo.lock ] || cargo generate-lockfile
       - uses: actions/upload-artifact@v4
         with:
           name: assets
-          path: |
-            assets
-            Cargo.lock
+          path: assets
 
   windows:
     needs: assets
@@ -39,19 +35,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: assets }
+        with: { name: assets, path: assets }
       - run: cargo test --locked
       - run: cargo build --locked --release
-      - name: Start it, measure it, quit it
-        run: |
-          $exe = "target\release\pulsebar.exe"
-          $p = Start-Process $exe -PassThru
-          Start-Sleep 15
-          $p.Refresh()
-          if ($p.HasExited) { throw "pulsebar exited early with code $($p.ExitCode)" }
-          "memory {0:N1} MB, CPU time {1:N2} s in 15 s, file {2:N2} MB" -f ($p.WorkingSet64/1MB), $p.TotalProcessorTime.TotalSeconds, ((Get-Item $exe).Length/1MB)
-          Start-Process $exe -ArgumentList "--quit" -Wait
-          if (-not $p.WaitForExit(5000)) { throw "--quit did not stop pulsebar" }
+      - name: Use it with a real mouse pointer
+        run: .\tests\windows-smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshot-windows, path: windows.png }
       - uses: actions/upload-artifact@v4
         with: { name: pulsebar-windows, path: target/release/pulsebar.exe }
 
@@ -63,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: assets }
+        with: { name: assets, path: assets }
       - uses: actions/cache@v4
         with:
           path: |

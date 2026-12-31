@@ -20,6 +20,8 @@ use windows_sys::Win32::{
 
 const TRAY: u32 = WM_APP + 1;
 const RELOAD: u32 = WM_APP + 2;
+/// The main screen always starts here.
+const MAIN: POINT = POINT { x: 0, y: 0 };
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 struct App {
@@ -139,18 +141,21 @@ unsafe fn show(hwnd: HWND, w: i32, h: i32, bgra: &[u8], pos: Option<POINT>) {
 /// Redraws the bar. It only moves when `place` is set, so a refresh cannot interrupt a drag.
 unsafe fn paint(hwnd: HWND, place: bool) {
     let dpi = scale(hwnd);
-    let Some((frame, cfg)) = APP.with_borrow(|a| {
-        a.as_ref().map(|a| (a.renderer.draw(&a.stats, &a.cfg, dpi * a.cfg.scale), a.cfg.clone()))
+    let margin = (8.0 * dpi) as i32;
+    let Some((frame, cfg, area)) = APP.with_borrow(|a| {
+        let a = a.as_ref()?;
+        let area = work_area(match a.cfg.place {
+            Place::Custom(x, y) => POINT { x, y },
+            Place::Corner(_) => MAIN,
+        });
+        let frame = a.renderer.draw(&a.stats, &a.cfg, dpi * a.cfg.scale, area.2 - 2 * margin);
+        Some((frame, a.cfg.clone(), area))
     }) else {
         return;
     };
     let (w, h) = (frame.w as i32, frame.h as i32);
     let pos = place.then(|| {
-        let near = match cfg.place {
-            Place::Custom(x, y) => POINT { x: x + w / 2, y: y + h / 2 },
-            _ => POINT { x: 0, y: 0 },
-        };
-        let (x, y) = cfg.position(work_area(near), w, h, (8.0 * dpi) as i32);
+        let (x, y) = cfg.position(area, w, h, margin);
         POINT { x, y }
     });
     show(hwnd, w, h, &frame.bgra, pos);
@@ -263,7 +268,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             paint(hwnd, true);
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => paint(hwnd, true),
-        WM_DPICHANGED => paint(hwnd, false),
+        // Mid-drag the bar follows the mouse; dropping it places it again.
+        WM_DPICHANGED => paint(hwnd, DRAG.get().is_none()),
         WM_DESTROY => {
             tray(hwnd, NIM_DELETE);
             PostQuitMessage(0);
@@ -284,10 +290,11 @@ unsafe fn drop_bar(bar: HWND) {
     let r = rect(bar);
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     let area = work_area(POINT { x: r.left + w / 2, y: r.top + h / 2 });
+    let main = area == work_area(MAIN);
     let margin = (8.0 * scale(bar)) as i32;
     APP.with_borrow_mut(|a| {
         if let Some(a) = a {
-            a.cfg.drop_at((r.left, r.top), area, w, h, margin);
+            a.cfg.drop_at((r.left, r.top), area, main, w, h, margin);
             let _ = a.cfg.save();
         }
     });
@@ -341,6 +348,10 @@ pub fn run() {
         CreateMutexW(null(), 0, wide("Local\\Pulsebar").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
+        }
+        // The program may have been moved since this was turned on.
+        if autostart() {
+            set_autostart(true);
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         TASKBAR_CREATED.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
