@@ -1,0 +1,32 @@
+name: pages
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "assets/pulsebar.svg", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency: pages
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-jetbrains-mono
+          cp "$(find /usr/share/fonts -name 'JetBrainsMono-Bold.ttf' | head -1)" site/font.ttf
+          cp /usr/share/doc/fonts-jetbrains-mono/copyright site/OFL.txt
+          cp assets/pulsebar.svg site/
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: deploy
+        uses: actions/deploy-pages@v4

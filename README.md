@@ -26,6 +26,9 @@ Settings live in `%APPDATA%\pulsebar.conf` or `~/.config/pulsebar.conf`. `scale=
 
 Every push builds and tests all three files on GitHub (Actions tab). To publish a release, push a tag such as `v0.1.0`.
 
+`site/` is the download page. `.github/workflows/pages.yml` publishes it to GitHub Pages when it changes on `main`.
+This needs **Settings > Pages > Source: GitHub Actions** turned on once.
+
 ## Code layout
 
 - `config.rs`, `menu.rs`, `render.rs`: settings, menu and look, shared by every system.
