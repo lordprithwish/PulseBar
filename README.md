@@ -32,3 +32,5 @@ Every push builds and tests all three files on GitHub (Actions tab). To publish 
 - `platform/` and `metrics/`: one window file and one counter file per system. No design, menu or settings decisions here.
 
 The built-in font is JetBrains Mono (SIL Open Font License).
+
+Licensed under the [MIT License](LICENSE).

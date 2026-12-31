@@ -42,6 +42,7 @@ assets = [
   ["assets/pulsebar.desktop", "usr/share/applications/", "644"],
   ["assets/pulsebar.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
   ["assets/OFL.txt", "usr/share/doc/pulsebar/", "644"],
+  ["LICENSE", "usr/share/doc/pulsebar/", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -51,4 +52,5 @@ assets = [
   { source = "assets/pulsebar.desktop", dest = "/usr/share/applications/pulsebar.desktop", mode = "644" },
   { source = "assets/pulsebar.png", dest = "/usr/share/icons/hicolor/256x256/apps/pulsebar.png", mode = "644" },
   { source = "assets/OFL.txt", dest = "/usr/share/doc/pulsebar/OFL.txt", mode = "644", doc = true },
+  { source = "LICENSE", dest = "/usr/share/doc/pulsebar/LICENSE", mode = "644", doc = true },
 ]
