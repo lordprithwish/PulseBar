@@ -1,0 +1,56 @@
+[package]
+name = "pulsebar"
+version = "0.1.0"
+edition = "2021"
+description = "Tiny transparent CPU, RAM, swap and disk overlay"
+license = "MIT"
+authors = ["Pulsebar"]
+
+[dependencies]
+ab_glyph = "0.2"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem",
+  "Win32_System_Console", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus",
+  "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading",
+  "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+libc = "0.2"
+x11rb = { version = "0.13", features = ["randr", "shape", "resource_manager"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[package.metadata.deb]
+maintainer = "Pulsebar <noreply@example.com>"
+depends = ""
+section = "utils"
+assets = [
+  ["target/release/pulsebar", "usr/bin/", "755"],
+  ["assets/pulsebar.desktop", "usr/share/applications/", "644"],
+  ["assets/pulsebar.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+  ["assets/OFL.txt", "usr/share/doc/pulsebar/", "644"],
+  ["LICENSE", "usr/share/doc/pulsebar/", "644"],
+]
+
+[package.metadata.generate-rpm]
+auto-req = "no"
+assets = [
+  { source = "target/release/pulsebar", dest = "/usr/bin/pulsebar", mode = "755" },
+  { source = "assets/pulsebar.desktop", dest = "/usr/share/applications/pulsebar.desktop", mode = "644" },
+  { source = "assets/pulsebar.png", dest = "/usr/share/icons/hicolor/256x256/apps/pulsebar.png", mode = "644" },
+  { source = "assets/OFL.txt", dest = "/usr/share/doc/pulsebar/OFL.txt", mode = "644", doc = true },
+  { source = "LICENSE", dest = "/usr/share/doc/pulsebar/LICENSE", mode = "644", doc = true },
+]

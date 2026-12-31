@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=Pulsebar
+Comment=Transparent CPU, RAM, swap and disk overlay
+Exec=pulsebar
+Icon=pulsebar
+Categories=System;Monitor;
+Actions=corner;autostart;quit;
+
+[Desktop Action corner]
+Name=Next corner
+Exec=pulsebar --next-corner
+
+[Desktop Action autostart]
+Name=Toggle start at login
+Exec=pulsebar --toggle-autostart
+
+[Desktop Action quit]
+Name=Quit
+Exec=pulsebar --quit

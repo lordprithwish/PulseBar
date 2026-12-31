@@ -1,0 +1,111 @@
+name: build
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-jetbrains-mono librsvg2-bin icoutils
+          cd assets
+          cp "$(find /usr/share/fonts -name 'JetBrainsMono-Bold.ttf' | head -1)" font.ttf
+          cp /usr/share/doc/fonts-jetbrains-mono/copyright OFL.txt
+          for s in 16 24 32 48 256; do rsvg-convert -w $s -h $s pulsebar.svg -o /tmp/$s.png; done
+          cp /tmp/256.png pulsebar.png
+          icotool -c -o pulsebar.ico /tmp/16.png /tmp/24.png /tmp/32.png /tmp/48.png --raw=/tmp/256.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets
+          path: assets
+
+  windows:
+    needs: assets
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static # no Visual C++ runtime needed
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: assets, path: assets }
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Use it with a real mouse pointer
+        run: .\tests\windows-smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshot-windows, path: windows.png }
+      - uses: actions/upload-artifact@v4
+        with: { name: pulsebar-windows, path: target/release/pulsebar.exe }
+
+  linux:
+    needs: assets
+    runs-on: ubuntu-latest
+    env:
+      TARGET: x86_64-unknown-linux-musl # static, so one build runs on every distro
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: assets, path: assets }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deb
+            ~/.cargo/bin/cargo-generate-rpm
+          key: packagers-1
+      - run: rustup target add $TARGET
+      - run: cargo test --locked
+      - run: cargo build --locked --release --target $TARGET
+      - run: |
+          command -v cargo-deb || cargo install --locked cargo-deb
+          command -v cargo-generate-rpm || cargo install --locked cargo-generate-rpm
+          mkdir dist
+          cargo deb --no-build --target $TARGET -o dist/
+          cargo generate-rpm --target $TARGET -o dist/
+      - uses: actions/upload-artifact@v4
+        with: { name: pulsebar-linux, path: dist }
+
+  install-test:
+    needs: linux
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debian
+            image: debian:12
+            setup: apt-get update && apt-get install -y xvfb imagemagick procps xdotool x11-utils ./dist/*.deb
+          - name: fedora
+            image: fedora:latest
+            setup: dnf install -y xorg-x11-server-Xvfb ImageMagick procps-ng xdotool xwininfo ./dist/*.rpm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pulsebar-linux, path: dist }
+      - run: >
+          docker run --rm -v "$PWD:/w" -w /w ${{ matrix.image }}
+          bash -ec '${{ matrix.setup }}; bash tests/linux-smoke.sh ${{ matrix.name }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "screenshot-${{ matrix.name }}", path: "${{ matrix.name }}*.png" }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux, install-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: pulsebar-*, path: dist, merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PulseBar: CPU, memory and disk in one thin strip</title>
+<meta name="description" content="A tiny see-through bar for Windows and Linux that shows CPU, RAM, swap and disk activity. Clicks go straight through it.">
+<meta name="theme-color" content="#8fc1d6">
+<link rel="icon" href="pulsebar.svg" type="image/svg+xml">
+<style>
+@font-face { font-family: "JetBrains Mono"; src: url(font.ttf); font-weight: 700; font-display: swap; }
+:root {
+  --sky: #8fc1d6; --ice: #e3eff5; --deep: #0f5674; --ink: #0a1a28; --cyan: #00e5ff; --pale: #e8f4ff;
+  --edge: clamp(1.25rem, 5vw, 4.5rem);
+  --cut: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+  --mono: "JetBrains Mono", Consolas, "DejaVu Sans Mono", monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ice); color: var(--ink); font: 1.125rem/1.55 Bahnschrift, "DIN Alternate", system-ui, sans-serif; }
+h1, h2 { font-family: var(--mono); font-weight: 700; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.1rem, 6vw, 5rem); line-height: 1.04; letter-spacing: -.045em; max-width: 13ch; }
+h2 { font-size: clamp(1.5rem, 3vw, 2.25rem); line-height: 1.15; letter-spacing: -.03em; }
+p { margin: 0; max-width: 58ch; }
+a { color: var(--deep); text-underline-offset: .2em; }
+:focus-visible { outline: 3px solid var(--deep); outline-offset: 3px; }
+.button { display: inline-block; padding: .8rem 1.5rem; background: var(--ink); color: var(--pale); text-decoration: none; clip-path: var(--cut); }
+.button:hover { background: var(--deep); }
+/* The cut corners would clip an outline, so focus is drawn inside. */
+.button:focus-visible { outline-color: var(--cyan); outline-offset: -6px; }
+
+.screen { position: relative; min-height: min(46rem, 88svh); padding: 7rem var(--edge) 4rem; display: flex; flex-direction: column; justify-content: flex-end; gap: 1.5rem; align-items: flex-start; background: var(--sky); }
+.plates { position: absolute; inset: 0; width: 100%; height: 100%; }
+.screen > :is(h1, p, .button) { position: relative; }
+.screen p { max-width: 42ch; }
+
+#bar { position: absolute; z-index: 2; left: 0; top: 0; pointer-events: none; }
+#bar svg { display: block; }
+#bar text { font-family: var(--mono); font-weight: 700; white-space: pre; }
+#logo { position: absolute; top: 0; padding: 0; border: 0; background: none; cursor: grab; pointer-events: auto; touch-action: none; }
+#logo:active { cursor: grabbing; }
+#menu { position: absolute; z-index: 3; width: 20rem; padding: 1rem 1.15rem; background: #080c14; color: var(--pale); font-size: .95rem; clip-path: var(--cut); }
+#menu fieldset { border: 0; padding: 0; margin: 0 0 .8rem; display: flex; flex-wrap: wrap; gap: .1rem 1rem; }
+#menu fieldset:last-child { margin: 0; }
+#menu legend { padding: 0; color: #8aa0b8; }
+#menu label { display: flex; align-items: center; gap: .4rem; min-height: 1.75rem; }
+#menu input { accent-color: var(--cyan); margin: 0; }
+#menu :focus-visible { outline-color: var(--cyan); }
+
+.demo { padding: 1rem var(--edge); background: var(--ink); color: var(--pale); display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; align-items: center; justify-content: space-between; }
+.demo button { font: inherit; color: inherit; background: none; border: 0; padding: .3rem 0; text-decoration: underline; text-underline-offset: .2em; cursor: pointer; }
+.demo :focus-visible { outline-color: var(--cyan); }
+
+section { padding: clamp(3.5rem, 8vw, 6.5rem) var(--edge); }
+.reads { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 2rem clamp(2rem, 7vw, 7rem); }
+.reads p, #release { margin-top: 1rem; }
+dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: .85rem 1.75rem; }
+dt { font-family: var(--mono); font-weight: 700; }
+dd { margin: 0; }
+#download { background: #fff; }
+#download ul { list-style: none; margin: 2.25rem 0; padding: 0; }
+#download li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 13rem; gap: .75rem 2rem; align-items: center; padding: 1.4rem 0; border-top: 2px solid var(--ice); }
+#download strong { font-size: 1.3rem; font-weight: 600; }
+#download .button { text-align: center; }
+code { font-family: var(--mono); font-size: .85em; overflow-wrap: anywhere; }
+.notes { display: grid; gap: .6rem; }
+footer { padding: 2rem var(--edge); display: flex; flex-wrap: wrap; gap: .5rem 2rem; }
+@media (max-width: 760px) {
+  .reads, #download li { grid-template-columns: minmax(0, 1fr); }
+}
+</style>
+</head>
+<body>
+<main>
+  <div class="screen" id="screen">
+    <svg class="plates" viewBox="0 0 20 20" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+      <path d="M2 2H18V5L16.5 6.5H5z" fill="#a9d2e2"/>
+      <path d="M9.5 7.5H15.5L10.5 12.5H4.5z" fill="#b9dce9"/>
+      <path d="M18 18H2V15L3.5 13.5H15z" fill="#a9d2e2"/>
+    </svg>
+    <h1>Your PC’s load in one thin strip</h1>
+    <p>PulseBar floats above your windows and shows CPU, memory and disk activity. Clicks go straight through it.</p>
+    <a class="button" href="#download">Download PulseBar</a>
+    <div id="bar" hidden>
+      <div id="art" aria-hidden="true"></div>
+      <button id="logo" type="button" aria-label="PulseBar menu" aria-expanded="false" aria-controls="menu"></button>
+    </div>
+    <form id="menu" hidden aria-label="PulseBar menu"></form>
+  </div>
+  <div class="demo" id="demo" hidden>
+    <span>Try it: drag the Z to move the bar, or click it for the menu. These numbers are made up.</span>
+    <button type="button" id="pause">Pause the numbers</button>
+  </div>
+
+  <section class="reads">
+    <div>
+      <h2>What it shows</h2>
+      <p>The numbers refresh once a second. Bars turn amber at 70% and red at 90%.</p>
+      <p>Hide any you don’t need. With all of them hidden, only the Z stays.</p>
+    </div>
+    <dl>
+      <dt>CPU</dt><dd>How hard the processor is working</dd>
+      <dt>RAM</dt><dd>Memory in use, out of what you have</dd>
+      <dt>SWAP</dt><dd>Memory moved to disk (the page file on Windows)</dd>
+      <dt>LIMIT</dt><dd>How much more memory programs can be given before the system runs out</dd>
+      <dt>DISK</dt><dd>Read and write speed, with a bar for how busy the disk is</dd>
+      <dt>C:</dt><dd>Free space on the system drive</dd>
+    </dl>
+  </section>
+
+  <section id="download">
+    <h2>Download</h2>
+    <p id="release" role="status">All files are on the GitHub releases page.</p>
+    <ul>
+      <li><strong>Windows 10 and 11</strong><span>No installer. Put it anywhere and run it.</span><a class="button" data-ext=".exe" href="https://github.com/lordprithwish/PulseBar/releases/latest">Download .exe</a></li>
+      <li><strong>Debian, Ubuntu, Mint</strong><code>sudo apt install ./pulsebar_*.deb</code><a class="button" data-ext=".deb" href="https://github.com/lordprithwish/PulseBar/releases/latest">Download .deb</a></li>
+      <li><strong>Fedora</strong><code>sudo dnf install ./pulsebar-*.rpm</code><a class="button" data-ext=".rpm" href="https://github.com/lordprithwish/PulseBar/releases/latest">Download .rpm</a></li>
+    </ul>
+    <div class="notes">
+      <p>PulseBar needs a 64-bit Intel or AMD processor.</p>
+      <p>Windows may warn about an unknown publisher, because the file isn’t signed.</p>
+      <p>The bar shows over windowed and borderless games, but not over exclusive fullscreen.</p>
+    </div>
+  </section>
+</main>
+<footer>
+  <a href="https://github.com/lordprithwish/PulseBar">Source code on GitHub</a>
+  <a href="https://github.com/lordprithwish/PulseBar/blob/main/LICENSE">MIT License</a>
+  <a href="OFL.txt">JetBrains Mono font license</a>
+</footer>
+
+<script>
+// The demo bar. Sizes and colours are copied from src/render.rs.
+const $ = id => document.getElementById(id);
+const screenEl = $('screen'), bar = $('bar'), logo = $('logo'), menu = $('menu');
+const H = 30, LOGO = 38, PAD = 12, GAP = 7, SEP = 21, BAR_W = 63, MARGIN = 12;
+const EM = 1 / 1.32;            // the app sizes text by line height, CSS by em
+const ADVANCE = 0.6 * EM;       // JetBrains Mono is 0.6 em per character
+const CYAN = '#00e5ff', AMBER = '#ffb000', RED = '#ff3b5c', TEXT = '#e8f4ff', DIM = '#8aa0b8';
+const NAMES = ['CPU', 'RAM', 'Swap / page file', 'Memory left before the limit', 'Disk read + write', 'Free space'];
+const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left'];
+
+const small = matchMedia('(max-width: 760px)').matches;
+const cfg = { corner: 1, x: 0, y: 0, opacity: 70, logoLeft: true, show: NAMES.map((_, i) => !small || i < 2) };
+let load = { cpu: 0.34, ram: 11.8, disk: 0.2 }, size = { w: 0, h: 0 };
+
+const slant = (x, y, w, h, fill, o = 1) =>
+  `<path d="M${x + 3} ${y}h${w}L${x + w} ${y + h}h${-w}z" fill="${fill}" fill-opacity="${o}"/>`;
+const panel = (w, extra) => `<path d="M8 .5H${w - .5}V${H - 8}L${w - 8} ${H - .5}H.5V8z" ${extra}/>`;
+
+function stats() {
+  const n = (v, w) => v.toFixed(0).padStart(w);
+  const swap = 2.1 + load.ram / 16, left = 24 - load.ram - swap;
+  return [
+    ['CPU', load.cpu, n(load.cpu * 100, 3) + '%'],
+    ['RAM', load.ram / 16, load.ram.toFixed(1).padStart(4) + '/16G'],
+    ['SWAP', swap / 8, swap.toFixed(1).padStart(4) + 'G'],
+    ['LIMIT', 1 - left / 24, left.toFixed(1).padStart(4) + 'G left'],
+    ['DISK', load.disk, `R ${n(load.disk * 420, 3)}M W ${n(load.disk * 130, 3)}M/s`],
+    ['C:', 0.58, '212G free'],
+  ].filter((_, i) => cfg.show[i]);
+}
+
+function draw() {
+  const items = stats();
+  const width = (text, px) => text.length * px * ADVANCE;
+  const text = (t, x, px, fill) =>
+    `<text x="${x}" y="${H / 2 + px * EM * .365}" font-size="${px * EM}" textLength="${width(t, px)}" fill="${fill}">${t}</text>`;
+  let x = PAD + (cfg.logoLeft ? LOGO : 0), body = '';
+  items.forEach(([label, frac, value], i) => {
+    if (i) body += slant(x - SEP / 2 - 1.5, 8, 1, 14, DIM, .35);
+    body += text(label, x, 12.5, DIM);
+    x += width(label, 12.5) + GAP;
+    const color = frac >= .9 ? RED : frac >= .7 ? AMBER : CYAN;
+    for (let k = 0; k < 8; k++) {
+      const on = k < Math.ceil(frac * 8), sx = x + k * 7.5;
+      if (on) body += slant(sx - 1.5, 7.5, 8, 15, color, .18);
+      body += slant(sx, 9.5, 5, 11, on ? color : DIM, on ? 1 : .22);
+    }
+    x += BAR_W + GAP;
+    body += text(value, x, 15, frac >= .7 ? color : TEXT);
+    x += width(value, 15) + SEP;
+  });
+  const w = items.length ? x - SEP + PAD + (cfg.logoLeft ? 0 : LOGO) : LOGO;
+  const s = Math.min(1, (screenEl.clientWidth - 2 * MARGIN) / w), lx = cfg.logoLeft ? 0 : w - LOGO;
+  size = { w: w * s, h: H * s };
+  $('art').innerHTML = `<svg width="${size.w}" height="${size.h}" viewBox="0 0 ${w} ${H}">
+    ${panel(w, `fill="#080c14" fill-opacity="${cfg.opacity / 100}" stroke="${CYAN}" stroke-opacity="${cfg.opacity / 200}"`)}
+    <g transform="translate(${lx})">${panel(LOGO, `fill="#0a1a28" fill-opacity=".92" stroke="${CYAN}" stroke-opacity=".78"`)}
+      <g transform="translate(9 5)"><path d="M2 2H18V5L16.5 6.5H5zM18 18H2V15L3.5 13.5H15z" fill="${CYAN}"/><path d="M9.5 7.5H15.5L10.5 12.5H4.5z" fill="${TEXT}"/></g>
+    </g>${body}</svg>`;
+  Object.assign(logo.style, { left: lx * s + 'px', width: LOGO * s + 'px', height: size.h + 'px' });
+  place();
+}
+
+const spot = i => [
+  i === 0 || i === 3 ? MARGIN : screenEl.clientWidth - size.w - MARGIN,
+  i < 2 ? MARGIN : screenEl.clientHeight - size.h - MARGIN,
+];
+const clamp = (v, max) => Math.max(0, Math.min(v, max));
+
+function place() {
+  if (cfg.corner !== null) [cfg.x, cfg.y] = spot(cfg.corner);
+  cfg.x = clamp(cfg.x, screenEl.clientWidth - size.w);
+  cfg.y = clamp(cfg.y, screenEl.clientHeight - size.h);
+  bar.style.transform = `translate(${cfg.x}px, ${cfg.y}px)`;
+  if (menu.hidden) return;
+  const x = cfg.x + logo.offsetLeft, below = cfg.y < screenEl.clientHeight / 2;
+  menu.style.left = clamp(x, screenEl.clientWidth - menu.offsetWidth - MARGIN) + 'px';
+  menu.style.top = (below ? cfg.y + size.h + 6 : cfg.y - menu.offsetHeight - 6) + 'px';
+}
+
+function setCorner(i) {
+  cfg.corner = i;
+  cfg.logoLeft = i === 1 || i === 2; // the logo faces the middle of the screen
+  draw();
+}
+
+function openMenu(open) {
+  menu.hidden = !open;
+  logo.setAttribute('aria-expanded', open);
+  if (!open) return;
+  const input = (type, name, value, on, label) =>
+    `<label><input type="${type}" name="${name}" value="${value}" ${on ? 'checked' : ''}>${label}</label>`;
+  menu.innerHTML =
+    `<fieldset><legend>Corner</legend>${CORNERS.map((c, i) => input('radio', 'corner', i, cfg.corner === i, c)).join('')}</fieldset>` +
+    `<fieldset><legend>Background opacity</legend>${[0, 25, 50, 70, 90].map(o => input('radio', 'opacity', o, cfg.opacity === o, o + '%')).join('')}</fieldset>` +
+    `<fieldset><legend>Show</legend>${NAMES.map((n, i) => input('checkbox', 'show', i, cfg.show[i], n)).join('')}</fieldset>`;
+  place();
+}
+
+menu.onsubmit = e => e.preventDefault();
+menu.onchange = ({ target: t }) => {
+  if (t.name === 'corner') return setCorner(+t.value);
+  if (t.name === 'opacity') cfg.opacity = +t.value;
+  if (t.name === 'show') cfg.show[t.value] = t.checked;
+  draw();
+};
+
+let drag = null, dragged = false;
+logo.onpointerdown = e => {
+  if (e.button) return;
+  dragged = false;
+  drag = { mx: e.clientX, my: e.clientY, x: cfg.x, y: cfg.y };
+  logo.setPointerCapture(e.pointerId);
+};
+logo.onpointermove = e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.mx, dy = e.clientY - drag.my;
+  if (!dragged && Math.max(Math.abs(dx), Math.abs(dy)) <= 4) return;
+  if (!dragged) openMenu(false);
+  dragged = true;
+  Object.assign(cfg, { corner: null, x: drag.x + dx, y: drag.y + dy });
+  place();
+};
+logo.onpointerup = logo.onpointercancel = () => {
+  if (drag && dragged) {
+    const near = [0, 1, 2, 3].find(i => spot(i).every((v, k) => Math.abs(v - [cfg.x, cfg.y][k]) <= MARGIN * 4));
+    if (near !== undefined) setCorner(near);
+  }
+  drag = null;
+};
+logo.onclick = e => {
+  if (dragged && e.detail) return; // the end of a drag, not a click
+  openMenu(menu.hidden);
+};
+document.addEventListener('pointerdown', e => {
+  if (!menu.hidden && !menu.contains(e.target) && e.target !== logo) openMenu(false);
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !menu.hidden) { openMenu(false); logo.focus(); }
+});
+
+function tick() {
+  const wander = (v, by, lo, hi) => Math.max(lo, Math.min(hi, v + (Math.random() - .5) * by));
+  load = { cpu: wander(load.cpu, .35, .08, .97), ram: wander(load.ram, .5, 10.4, 13.2), disk: wander(load.disk, .3, .02, .8) };
+  draw();
+}
+let timer = null;
+function run(on) {
+  clearInterval(timer);
+  timer = on ? setInterval(tick, 1000) : null;
+  $('pause').textContent = on ? 'Pause the numbers' : 'Play the numbers';
+}
+$('pause').onclick = () => run(!timer);
+
+bar.hidden = $('demo').hidden = false;
+draw();
+new ResizeObserver(draw).observe(screenEl);
+run(!matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+// Point the buttons at the newest files. If this fails they still open the releases page.
+fetch('https://api.github.com/repos/lordprithwish/PulseBar/releases/latest').then(async r => {
+  if (r.status === 404) $('release').textContent = 'The first release isn’t out yet. The files will appear here when it is.';
+  if (!r.ok) return;
+  const { tag_name, assets } = await r.json();
+  for (const a of document.querySelectorAll('[data-ext]')) {
+    const file = assets.find(f => f.name.endsWith(a.dataset.ext));
+    if (file) a.href = file.browser_download_url;
+  }
+  $('release').textContent = `The newest version is ${tag_name}.`;
+}).catch(() => {});
+</script>
+</body>
+</html>
